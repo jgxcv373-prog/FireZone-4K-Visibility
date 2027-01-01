@@ -4,7 +4,8 @@ name: Build FireZone 4K APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -14,55 +15,104 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download repository source
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Setup Node.js
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
+      # 3. Setup Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 4. Find and extract game ZIP
       - name: Extract game project
+        shell: bash
         run: |
-          unzip -q FireZone_upgraded.zip -d extracted
-          test -f extracted/FireZone_4K/package.json
+          set -euo pipefail
 
+          mkdir -p extracted
+
+          ZIP_FILE="FireZone_4K_v3.7_Mobile_Visual_Upgrade.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            mapfile -t ZIP_FILES < <(
+              find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\n' | sort
+            )
+
+            if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+              echo "::error::Expected one FireZone ZIP file at repository root."
+              printf 'ZIP files found: %s\n' "${ZIP_FILES[*]:-none}"
+              exit 1
+            fi
+
+            ZIP_FILE="${ZIP_FILES[0]}"
+          fi
+
+          echo "Extracting $ZIP_FILE"
+          unzip -q "$ZIP_FILE" -d extracted
+
+          PACKAGE_JSON="$(find extracted -type f -path '*/FireZone_4K/package.json' -print -quit)"
+
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo "::error::FireZone_4K/package.json not found inside ZIP."
+            find extracted -maxdepth 4 -type f | head -80
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PACKAGE_JSON")"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project found: $PROJECT_DIR"
+
+      # 5. Install project dependencies
       - name: Install dependencies
-        working-directory: extracted/FireZone_4K
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npm install
 
+      # 6. Prepare offline web assets
       - name: Prepare offline web assets
-        working-directory: extracted/FireZone_4K
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          set -e
+
           bash scripts/download_offline_libs.sh
+
           mkdir -p www/vendor www/src
+
           cp index.html www/
           cp src/* www/src/
           cp vendor/three.min.js www/vendor/
+
           sed -i 's|https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js|vendor/three.min.js|g' www/index.html
 
+      # 7. Add Android platform
       - name: Add Android platform and sync
-        working-directory: extracted/FireZone_4K
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           npx cap add android
           npx cap sync android
 
+      # 8. Build APK
       - name: Build debug APK
-        working-directory: extracted/FireZone_4K/android
+        working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      # 9. Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FireZone-4K-debug-APK
-          path: extracted/FireZone_4K/android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
