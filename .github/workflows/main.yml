@@ -1,0 +1,68 @@
+
+name: Build FireZone 4K APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Extract game project
+        run: |
+          unzip -q FireZone_upgraded.zip -d extracted
+          test -f extracted/FireZone_4K/package.json
+
+      - name: Install dependencies
+        working-directory: extracted/FireZone_4K
+        run: npm install
+
+      - name: Prepare offline web assets
+        working-directory: extracted/FireZone_4K
+        run: |
+          bash scripts/download_offline_libs.sh
+          mkdir -p www/vendor www/src
+          cp index.html www/
+          cp src/* www/src/
+          cp vendor/three.min.js www/vendor/
+          sed -i 's|https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js|vendor/three.min.js|g' www/index.html
+
+      - name: Add Android platform and sync
+        working-directory: extracted/FireZone_4K
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Build debug APK
+        working-directory: extracted/FireZone_4K/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FireZone-4K-debug-APK
+          path: extracted/FireZone_4K/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
